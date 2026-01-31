@@ -1,12 +1,26 @@
 cmake_minimum_required(VERSION 3.10)
 project(jc_reborn C)
+if(DEFINED ENV{STAGING_DIR})
+    set(STAGING_DIR $ENV{STAGING_DIR})
+endif()
+option(SDL_CONFIG_PATH "Path to sdl-config for SDL1.2" "")
+set(SDL1_INCLUDE_DIR "" CACHE PATH "Path to SDL1.2 include directory")
+set(SDL1_LIB_DIR "" CACHE PATH "Path to SDL1.2 library directory")
+
+
+# Option to build SDL 1.2 variant
+option(BUILD_SDL12 "Build the SDL 1.2 rendering variant" OFF)
 
 # Set C standard
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
 # Compiler flags from original Makefile
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Wpedantic")
+if (MSVC)
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} /W4")
+else()
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Wpedantic")
+endif()
 
 # Source files (common to all platforms)
 set(COMMON_SOURCES
@@ -29,31 +43,36 @@ set(COMMON_SOURCES
 )
 
 # Platform detection and specific sources
+set(PLATFORM_DEFINE "")
+
 if(EMSCRIPTEN)
     message(STATUS "Building for Web (Emscripten)")
     set(PLATFORM_SOURCES platform_web.c)
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Os")
     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -sASYNCIFY -sALLOW_MEMORY_GROWTH -sSTANDALONE_WASM=0 -sEXIT_RUNTIME")
     set(CMAKE_EXECUTABLE_SUFFIX ".js")
-    add_definitions(-DPLATFORM_WEB)
+    set(PLATFORM_DEFINE PLATFORM_WEB)
 elseif(WIN32)
     message(STATUS "Building for Windows")
     set(PLATFORM_SOURCES platform_windows.c)
-    add_definitions(-DPLATFORM_WINDOWS)
+    set(PLATFORM_DEFINE PLATFORM_WINDOWS)
     # Static linking for MinGW cross-compilation
     if(CMAKE_CROSSCOMPILING)
         set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -static-libgcc")
     endif()
-    # Windows-specific libraries will be added below
+    if(BUILD_SDL12)
+        find_package(SDL REQUIRED)
+        include_directories(${SDL_INCLUDE_DIR})
+    endif()
 elseif(APPLE)
     message(STATUS "Building for macOS")
     set(PLATFORM_SOURCES platform_macos.m)
-    add_definitions(-DPLATFORM_MACOS)
+    set(PLATFORM_DEFINE PLATFORM_MACOS)
     # macOS-specific frameworks will be added below
 elseif(UNIX)
     message(STATUS "Building for Linux")
     set(PLATFORM_SOURCES platform_linux.c)
-    add_definitions(-DPLATFORM_LINUX)
+    set(PLATFORM_DEFINE PLATFORM_LINUX)
     # Linux-specific libraries will be added below
 else()
     message(FATAL_ERROR "Unsupported platform")
@@ -61,6 +80,10 @@ endif()
 
 # Create executable
 add_executable(jc_reborn ${COMMON_SOURCES} ${PLATFORM_SOURCES})
+
+if(PLATFORM_DEFINE)
+    target_compile_definitions(jc_reborn PRIVATE ${PLATFORM_DEFINE})
+endif()
 
 # Set Objective-C compilation for macOS platform file
 if(APPLE)
@@ -72,7 +95,7 @@ if(EMSCRIPTEN)
     # No additional libraries needed for Emscripten
     # Everything is handled through JavaScript
 elseif(WIN32)
-    # Windows libraries
+    # Windows libraries only (no SDL for non-SDL12 build)
     target_link_libraries(jc_reborn
         gdi32
         user32
@@ -83,6 +106,7 @@ elseif(APPLE)
     find_library(COCOA_FRAMEWORK Cocoa REQUIRED)
     find_library(AUDIO_TOOLBOX AudioToolbox REQUIRED)
     target_link_libraries(jc_reborn
+        pthread
         ${COCOA_FRAMEWORK}
         ${AUDIO_TOOLBOX}
     )
@@ -98,6 +122,7 @@ elseif(UNIX)
     )
     
     target_link_libraries(jc_reborn
+        pthread
         ${X11_LIBRARIES}
         ${ALSA_LIBRARIES}
         ${CMAKE_THREAD_LIBS_INIT}
@@ -116,3 +141,26 @@ message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
 message(STATUS "C Compiler: ${CMAKE_C_COMPILER}")
 message(STATUS "C Flags: ${CMAKE_C_FLAGS}")
 message(STATUS "Platform sources: ${PLATFORM_SOURCES}")
+
+if(BUILD_SDL12)
+    add_executable(jc_reborn_sdl12
+        ${COMMON_SOURCES}
+        platform_sdl12.c
+    )
+
+    target_compile_definitions(jc_reborn_sdl12 PRIVATE PLATFORM_SDL12)
+
+    # Use explicit include/lib paths if provided
+    if(SDL1_INCLUDE_DIR)
+        target_include_directories(jc_reborn_sdl12 PRIVATE ${SDL1_INCLUDE_DIR})
+    endif()
+
+    if(SDL1_LIB_DIR)
+        target_link_directories(jc_reborn_sdl12 PRIVATE ${SDL1_LIB_DIR})
+    endif()
+
+    # Always link against SDL1.2
+    target_link_libraries(jc_reborn_sdl12 SDL)
+
+    install(TARGETS jc_reborn_sdl12 DESTINATION bin)
+endif()
